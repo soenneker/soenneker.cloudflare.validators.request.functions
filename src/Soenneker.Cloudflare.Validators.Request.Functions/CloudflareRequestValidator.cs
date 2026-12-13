@@ -34,7 +34,8 @@ public sealed class CloudflareRequestValidator : Validator, ICloudflareRequestVa
         _resourcesPathUtil = resourcesPathUtil;
         _log = configuration.GetValue<bool>("Cloudflare:RequestValidatorLog");
 
-        _thumbprintsSet = new AsyncSingleton<HashSet<string>>(CreateThumbprintsSet);
+        _thumbprintsSet = new AsyncSingleton<HashSet<string>>(this,
+            static (state, token) => ((CloudflareRequestValidator)state).CreateThumbprintsSet(token));
     }
 
     private async ValueTask<HashSet<string>> CreateThumbprintsSet(CancellationToken token)
@@ -61,7 +62,7 @@ public sealed class CloudflareRequestValidator : Validator, ICloudflareRequestVa
         {
             byte[] raw = b64.ToBytesFromBase64();
             using X509Certificate2 cert = X509CertificateLoader.LoadCertificate(raw);
-            ReadOnlySpan<byte> data = cert.RawData;
+            ReadOnlySpan<byte> data = cert.RawDataMemory.Span;
 
             return await Validate(data.ToSha256Hex(), cancellationToken).NoSync();
         }
@@ -87,7 +88,7 @@ public sealed class CloudflareRequestValidator : Validator, ICloudflareRequestVa
 
         if ((await _thumbprintsSet.Get(cancellationToken).NoSync()).Contains(thumbprint))
         {
-            if (_log)
+            if (_log && Logger.IsEnabled(LogLevel.Debug))
                 Logger.LogDebug("Incoming certificate thumbprint ({Incoming}) matches a current Cloudflare certificate thumbprint", thumbprint);
 
             return true;
