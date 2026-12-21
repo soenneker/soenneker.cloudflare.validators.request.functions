@@ -14,7 +14,6 @@ using Soenneker.Extensions.ValueTask;
 using Soenneker.Utils.AsyncSingleton;
 using Soenneker.Utils.File.Abstract;
 using Soenneker.Extensions.String;
-using Soenneker.Extensions.Spans.Readonly.Bytes;
 using Soenneker.Utils.Paths.Resources.Abstract;
 
 namespace Soenneker.Cloudflare.Validators.Request.Functions;
@@ -22,6 +21,9 @@ namespace Soenneker.Cloudflare.Validators.Request.Functions;
 /// <inheritdoc cref="ICloudflareRequestValidator" />
 public sealed class CloudflareRequestValidator : Validator, ICloudflareRequestValidator
 {
+    private static readonly Action<ILogger, string, Exception?> _logMatch =
+        LoggerMessage.Define<string>(LogLevel.Debug, default, "Incoming certificate thumbprint ({Incoming}) matches a current Cloudflare certificate thumbprint", new LogDefineOptions { SkipEnabledCheck = true });
+
     private readonly AsyncSingleton<HashSet<string>> _thumbprintsSet;
     private readonly IFileUtil _fileUtil;
     private readonly IResourcesPathUtil _resourcesPathUtil;
@@ -62,9 +64,8 @@ public sealed class CloudflareRequestValidator : Validator, ICloudflareRequestVa
         {
             byte[] raw = b64.ToBytesFromBase64();
             using X509Certificate2 cert = X509CertificateLoader.LoadCertificate(raw);
-            ReadOnlySpan<byte> data = cert.RawDataMemory.Span;
-
-            return await Validate(data.ToSha256Hex(), cancellationToken).NoSync();
+            HashSet<string> thumbprints = await _thumbprintsSet.Get(cancellationToken).NoSync();
+            return MatchesCertificate(cert, thumbprints);
         }
         catch (FormatException)
         {
@@ -74,6 +75,23 @@ public sealed class CloudflareRequestValidator : Validator, ICloudflareRequestVa
         {
             return false;
         }
+    }
+
+    private bool MatchesCertificate(X509Certificate2 certificate, HashSet<string> thumbprints)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(certificate.RawDataMemory.Span, hash);
+        Span<char> hex = stackalloc char[SHA256.HashSizeInBytes * 2];
+        Convert.TryToHexString(hash, hex, out _);
+
+        bool matches = thumbprints.TryGetAlternateLookup<ReadOnlySpan<char>>(out var lookup)
+            ? lookup.Contains(hex)
+            : thumbprints.Contains(hex.ToString());
+
+        if (matches && _log && Logger.IsEnabled(LogLevel.Debug))
+            _logMatch(Logger, hex.ToString(), null);
+
+        return matches;
     }
 
     public async ValueTask<bool> Validate(string thumbprint, CancellationToken cancellationToken = default)
@@ -89,7 +107,7 @@ public sealed class CloudflareRequestValidator : Validator, ICloudflareRequestVa
         if ((await _thumbprintsSet.Get(cancellationToken).NoSync()).Contains(thumbprint))
         {
             if (_log && Logger.IsEnabled(LogLevel.Debug))
-                Logger.LogDebug("Incoming certificate thumbprint ({Incoming}) matches a current Cloudflare certificate thumbprint", thumbprint);
+                _logMatch(Logger, thumbprint, null);
 
             return true;
         }

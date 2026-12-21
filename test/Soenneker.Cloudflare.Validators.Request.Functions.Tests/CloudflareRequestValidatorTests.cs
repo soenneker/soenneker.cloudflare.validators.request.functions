@@ -14,8 +14,9 @@ public sealed class CloudflareRequestValidatorTests : HostedUnitTest
     }
 
     [Test]
-    public void Default()
+    public async System.Threading.Tasks.Task RejectsEmptyThumbprints()
     {
-
+        await Assert.That(await _validator.Validate("   ")).IsFalse();
+        await Assert.That(await _validator.Validate(string.Empty)).IsFalse();
     }
 }
